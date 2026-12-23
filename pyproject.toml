@@ -1,0 +1,96 @@
+[project]
+name = "aperture-trainer"
+version = "0.1.0"
+description = "AI and TTS model training"
+requires-python = ">=3.10"
+dependencies = []
+
+[dependency-groups]
+dev = [
+  "mypy==1.15.0",
+  "pre-commit==4.2.0",
+  "pytest==8.3.5",
+  "pytest-cov==6.1.1",
+  "ruff==0.11.13",
+]
+
+[tool.coverage.run]
+branch = true
+
+omit = [
+  "*/tests/*",
+  "*/.venv/*",
+  "*/datasets/*",
+  "*/data/*",
+  "*/checkpoints/*",
+  "*/outputs/*",
+  "*/runs/*",
+]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = true
+
+[tool.mypy]
+python_version = "3.10"
+check_untyped_defs = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+no_implicit_optional = true
+exclude = '(^|/)(\.venv|checkpoints|outputs|runs|artifacts|wandb|mlruns|data|datasets|build|dist)/'
+
+[tool.pytest.ini_options]
+addopts = "-ra --strict-markers --strict-config"
+minversion = "8.0"
+
+norecursedirs = [
+  ".git",
+  ".venv",
+  "artifacts",
+  "checkpoints",
+  "data",
+  "datasets",
+  "outputs",
+  "runs",
+  "wandb",
+  "mlruns",
+  "build",
+  "dist",
+]
+
+markers = [
+  "slow: pruebas de larga duración",
+  "gpu: requiere acelerador GPU",
+  "integration: requiere dependencias o servicios externos",
+  "training: ejecuta entrenamiento de modelos",
+]
+
+[tool.ruff]
+target-version = "py310"
+line-length = 100
+
+extend-exclude = [
+  ".venv",
+  "artifacts",
+  "checkpoints",
+  "datasets/raw",
+  "datasets/processed",
+  "data/raw",
+  "data/processed",
+  "mlruns",
+  "outputs",
+  "runs",
+  "wandb",
+]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "B", "UP", "SIM"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "lf"
+
+[tool.uv]
+package = false
+default-groups = ["dev"]

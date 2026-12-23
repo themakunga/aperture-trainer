@@ -1,0 +1,101 @@
+minimum_pre_commit_version: "4.2.0"
+
+default_install_hook_types: [pre-commit, commit-msg]
+default_stages: [pre-commit]
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: trailing-whitespace
+        args: [--markdown-linebreak-ext=md]
+        stages: [pre-commit, manual]
+      - id: end-of-file-fixer
+        stages: [pre-commit, manual]
+      - id: mixed-line-ending
+        args: [--fix=lf]
+        stages: [pre-commit, manual]
+      - id: check-yaml
+        args: [--allow-multiple-documents]
+      - id: check-json
+      - id: check-toml
+      - id: check-ast
+      - id: debug-statements
+      - id: check-merge-conflict
+      - id: check-case-conflict
+      - id: check-symlinks
+      - id: check-executables-have-shebangs
+      - id: detect-private-key
+      - id: check-added-large-files
+        args: [--maxkb=10240, --enforce-all]
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.11.13
+    hooks:
+      - id: ruff-check
+        args: [--fix]
+        stages: [pre-commit, manual]
+      - id: ruff-format
+        stages: [pre-commit, manual]
+
+  - repo: local
+    hooks:
+      - id: prettier
+        name: Prettier
+        entry: prettier --write --config .prettierrc.yaml
+        language: node
+        additional_dependencies: [prettier@3.5.3]
+        files: '\.(yaml|yml|json|md|markdown)$'
+        stages: [pre-commit, manual]
+
+  - repo: https://github.com/adrienverge/yamllint
+    rev: v1.37.1
+    hooks:
+      - id: yamllint
+        args: [-c, .yamllint.yaml, --strict]
+
+  - repo: https://github.com/igorshubovych/markdownlint-cli
+    rev: v0.44.0
+    hooks:
+      - id: markdownlint
+        args: [--config, .markdownlint.yaml]
+
+  - repo: https://github.com/checkmake/checkmake
+    rev: "0.2.2"
+    hooks:
+      - id: checkmake
+        args: [--config=checkmake.ini]
+
+  - repo: https://github.com/shellcheck-py/shellcheck-py
+    rev: v0.10.0.1
+    hooks:
+      - id: shellcheck
+
+  - repo: https://github.com/rhysd/actionlint
+    rev: v1.7.7
+    hooks:
+      - id: actionlint
+
+  - repo: local
+    hooks:
+      - id: commitlint
+        name: Commitlint
+        entry: commitlint --config .commitlintrc.yaml --edit
+        language: node
+        additional_dependencies: ["@commitlint/cli@19.8.1"]
+        stages: [commit-msg]
+
+  - repo: local
+    hooks:
+      - id: cspell
+        name: CSpell (English, Spanish and Technical Terms)
+        entry: cspell lint --config .cspell.yaml
+        language: node
+        language_version: "22.14.0"
+        additional_dependencies:
+          - "cspell@8.19.4"
+          - "@cspell/dict-es-es@3.0.8"
+        args:
+          - --no-progress
+          - --no-must-find-files
+        types: [text]

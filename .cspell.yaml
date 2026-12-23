@@ -1,0 +1,155 @@
+version: "0.2"
+language: "en-US,es-ES"
+
+import:
+  - "@cspell/dict-es-es/cspell-ext.json"
+
+caseSensitive: false
+useGitignore: true
+allowCompoundWords: false
+minWordLength: 3
+
+dictionaries:
+  - en_US
+  - es-es
+  - python
+  - bash
+  - git
+  - docker
+  - node
+  - npm
+  - cpp
+  - latex
+  - softwareTerms
+  - data-science
+  - companies
+  - filetypes
+  - misc
+
+words:
+  # Artificial Intelligence
+  - autoregressive
+  - backpropagation
+  - checkpointing
+  - finetuning
+  - hyperparameter
+  - hyperparameters
+  - inference
+  - tokenizer
+  - tokenization
+  - quantization
+  - safetensors
+  - multimodal
+  - LoRA
+  - QLoRA
+  - GGUF
+
+  # Text to Speech
+  - TTS
+  - STT
+  - espeak
+  - phonemizer
+  - phonemization
+  - phonemes
+  - graphemes
+  - vocoder
+  - spectrogram
+  - melgan
+  - hifigan
+  - silero
+  - piper
+  - coqui
+  - Tacotron
+  - VITS
+  - librosa
+  - soundfile
+  - torchaudio
+  - resampling
+  - waveform
+  - ffmpeg
+
+  # Machine Learning frameworks
+  - PyTorch
+  - TensorFlow
+  - HuggingFace
+  - ONNX
+  - onnxruntime
+  - numpy
+  - scipy
+  - pandas
+  - scikit
+  - sklearn
+  - wandb
+  - mlflow
+  - mlruns
+  - tensorboard
+
+  # GPU and acceleration
+  - CUDA
+  - cuDNN
+  - ROCm
+  - Metal
+  - MetalFX
+  - MPS
+  - MLX
+  - NVIDIA
+  - OpenCL
+  - Vulkan
+  - fp16
+  - bf16
+
+  # Development tools
+  - pyproject
+  - pytest
+  - mypy
+  - ruff
+  - venv
+  - virtualenv
+  - commitlint
+  - yamllint
+  - markdownlint
+  - checkmake
+  - actionlint
+  - shellcheck
+  - prettier
+  - cspell
+  - editorconfig
+  - norecursedirs
+  - addopts
+  - kebab
+  - fseventsd
+
+ignorePaths:
+  - "**/.git/**"
+  - "**/.venv/**"
+  - "**/venv/**"
+  - "**/node_modules/**"
+  - "**/__pycache__/**"
+  - "**/.pytest_cache/**"
+  - "**/.mypy_cache/**"
+  - "**/.ruff_cache/**"
+  - "**/datasets/raw/**"
+  - "**/datasets/processed/**"
+  - "**/data/raw/**"
+  - "**/data/processed/**"
+  - "**/checkpoints/**"
+  - "**/outputs/**"
+  - "**/artifacts/**"
+  - "**/runs/**"
+  - "**/wandb/**"
+  - "**/mlruns/**"
+  - "**/lightning_logs/**"
+  - "**/build/**"
+  - "**/dist/**"
+  - "**/*.lock"
+  - "**/*.log"
+  - "**/*.csv"
+  - "**/*.jsonl"
+  - "**/**"
+
+ignoreRegExpList:
+  - Url
+  - Email
+  - UUID
+  - HexValues
+  - Base64

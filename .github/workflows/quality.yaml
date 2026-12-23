@@ -1,0 +1,57 @@
+name: Quality
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+
+      - name: Install development tools
+        run: make install
+
+      - name: Check repository
+        run: make check
+
+  commitlint:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+
+      - name: Install development tools
+        run: make install
+
+      - name: Check pull request commits
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          message="$(mktemp)"
+          trap 'rm -f "$message"' EXIT
+          git rev-list "$BASE_SHA..$HEAD_SHA" | while IFS= read -r commit; do
+            git show -s --format=%B "$commit" > "$message"
+            .venv/bin/pre-commit run commitlint --hook-stage commit-msg --commit-msg-filename "$message"
+          done

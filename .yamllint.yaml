@@ -1,0 +1,32 @@
+extends: default
+
+rules:
+  document-start: disable
+  line-length: disable
+
+  indentation:
+    spaces: 2
+    indent-sequences: true
+    check-multi-line-strings: false
+
+  braces:
+    min-spaces-inside: 0
+    max-spaces-inside: 0
+
+  brackets:
+    min-spaces-inside: 0
+    max-spaces-inside: 0
+
+  comments:
+    min-spaces-from-content: 1
+
+  truthy:
+    allowed-values: ["true", "false"]
+    check-keys: false
+
+  key-duplicates: enable
+  trailing-spaces: enable
+  new-line-at-end-of-file: enable
+
+  new-lines:
+    type: unix
