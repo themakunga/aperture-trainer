@@ -1,13 +1,14 @@
 PYTHON ?= python3
+UV ?= uv
 VENV ?= .venv
 PRE_COMMIT := $(VENV)/bin/pre-commit
 VENV_PYTHON := $(VENV)/bin/python
 PYTHON_PATHS ?= .
 DATASET_NAMES := $(sort $(foreach file,$(filter-out instructions/base.yaml,$(wildcard instructions/*_*.yaml)),$(firstword $(subst _, ,$(notdir $(file))))))
 
-ifeq ($(firstword $(MAKECMDGOALS)),dataset)
+ifneq ($(filter $(firstword $(MAKECMDGOALS)),dataset train train-pause train-resume train-stop train-status train-logs train-export),)
 ifneq ($(words $(MAKECMDGOALS)),3)
-$(error Usage: make dataset <name> <lang>, for example make dataset wheatley en)
+$(error Usage: make <dataset|train|train-pause|train-resume|train-stop|train-status|train-logs> <name> <lang>)
 endif
 DATASET_NAME := $(word 2,$(MAKECMDGOALS))
 ifeq ($(filter $(DATASET_NAME),$(DATASET_NAMES)),)
@@ -21,9 +22,11 @@ DATASET_INSTRUCTIONS := instructions/$(DATASET_NAME)_$(DATASET_LANG).yaml
 ifeq ($(wildcard $(DATASET_INSTRUCTIONS)),)
 $(error No instructions found: $(DATASET_INSTRUCTIONS))
 endif
-.PHONY: dataset $(DATASET_NAME) $(DATASET_LANG)
+.PHONY: dataset train train-pause train-resume train-stop train-status train-logs train-export $(DATASET_NAME) $(DATASET_LANG)
 dataset:
 	$(PYTHON) scripts/extract_lines.py $(DATASET_INSTRUCTIONS)
+train train-pause train-resume train-stop train-status train-logs train-export:
+	$(PYTHON) scripts/train.py $@ $(DATASET_INSTRUCTIONS)
 $(DATASET_NAME) $(DATASET_LANG):
 	@:
 endif
@@ -33,8 +36,7 @@ endif
 all: check
 
 install:
-	$(PYTHON) -m venv "$(VENV)"
-	"$(VENV_PYTHON)" -m pip install -r requirements-dev.txt
+	UV_PROJECT_ENVIRONMENT="$(VENV)" $(UV) sync --python "$(PYTHON)"
 
 setup: install
 	"$(PRE_COMMIT)" install --install-hooks

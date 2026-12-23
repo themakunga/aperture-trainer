@@ -7,12 +7,12 @@
 
 - Python 3.10 or newer and GNU Make are required to extract voice lines and
   prepare training metadata. The scripts use only the Python standard library.
-- Development checks use pre-commit, pytest, pytest-cov and mypy, as pinned in
-  `requirements-dev.txt`. The development dependency group in `pyproject.toml`
-  also includes Ruff.
-- TTS training is not implemented yet. An Apple Silicon training environment
-  using MLX and a compatible TTS trainer still needs to be selected, installed
-  and validated; these are not current project dependencies.
+- Development checks use pre-commit, pytest, pytest-cov, mypy and Ruff, as
+  pinned in the development dependency group in `pyproject.toml`.
+- Training requires `tmux`, a Python environment with the training components
+  of [Piper](https://github.com/OHF-Voice/piper1-gpl/blob/main/docs/TRAINING.md),
+  PyTorch and its GPU backend. The notebook additionally requires Jupyter. These
+  dependencies are not included in `requirements-dev.txt`.
 
 ### Install on macOS
 
@@ -52,17 +52,18 @@ commands inside the Nix shell when using this option.
 
 ### Install development dependencies
 
-From the repository directory, create a virtual environment and install the
-versions in `requirements-dev.txt`:
+With [uv](https://docs.astral.sh/uv/) available, run this from the repository
+directory to create the virtual environment and install the development group
+from `pyproject.toml`:
 
 ```sh
 make install
 ```
 
-On macOS with Homebrew, run `gmake install PYTHON=python3.12` instead. The
-runtime scripts do not require these development packages. The `install`
-target does not install Ruff, which is listed in the separate development
-dependency group in `pyproject.toml`.
+On macOS with Homebrew, run `gmake install PYTHON=python3.12` instead. Set
+`VENV` to use a different virtual environment path. The runtime scripts do not
+require these development packages; Piper and Jupyter must be provisioned
+separately as described above.
 
 ## Extract voice lines
 
@@ -82,3 +83,51 @@ Audio and `metadata.csv` are saved under
 pipe-separated audio filenames and wiki transcripts. Existing audio is reused;
 an existing metadata file is never overwritten. Review transcripts and audio
 quality before training. The original audio format is preserved.
+
+## Train a Piper voice
+
+Provision the Piper training environment, including its compiled monotonic
+alignment extension, using the linked upstream instructions. Its Python must
+support `python -m piper_tts.train fit`. On macOS, PyTorch must report MPS
+available; on Linux, it must report CUDA available. Linux training requires a
+compatible NVIDIA GPU and CUDA-enabled PyTorch. The script fails if the GPU is
+unavailable. MPS support for Piper has not yet been verified by this project.
+
+After creating a dataset and reviewing its transcripts, start training:
+
+```sh
+make train wheatley es TRAIN_PYTHON=/path/to/piper-python
+make train-status wheatley es
+make train-logs wheatley es
+```
+
+`TRAIN_PYTHON` selects the Python containing Piper; it defaults to the Python
+running the script. `train-logs` follows the log until Ctrl-C, which does not
+stop training. The command runs Piper in a detached `tmux` session. Pause and
+resume the live process, or stop it with:
+
+```sh
+make train-pause wheatley es
+make train-resume wheatley es TRAIN_PYTHON=/path/to/piper-python
+make train-stop wheatley es
+```
+
+Pausing retains the process and its memory; it does not survive a reboot.
+Piper writes checkpoints at epoch boundaries. After stopping or restarting the
+computer, `train-resume` restores the latest `last.ckpt`, including the
+optimizer; work since that checkpoint is lost. It fails if no checkpoint
+exists. `train` also resumes an existing checkpoint. A new run starts from
+scratch unless `PIPER_BASE_CHECKPOINT` points to a compatible Piper checkpoint;
+that variable is only used when there is no existing run checkpoint.
+
+Export the latest checkpoint after stopping or completing training:
+
+```sh
+make train-export wheatley es TRAIN_PYTHON=/path/to/piper-python
+```
+
+The model, configuration, checkpoints and cache live under
+`~/.local/shared/apertrue-trainer/training/<name>/<lang>/`. Console logs are
+written to the ignored `logs/` directory in this repository. The
+`training.ipynb` notebook invokes the same Makefile targets; select a Jupyter
+kernel whose Python contains the Piper training dependencies.

@@ -44,6 +44,7 @@ artifacts/
 wandb/
 mlruns/
 lightning_logs/
+logs/
 tensorboard/
 
 # Model weights
