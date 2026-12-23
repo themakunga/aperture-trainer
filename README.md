@@ -155,7 +155,15 @@ Export the latest checkpoint after stopping or completing training:
 make train-export wheatley es
 ```
 
-The model, configuration, checkpoints and cache live under
+The export writes `model.onnx` and `model.onnx.json` to
+`../Aperture-TTS/models/<character>/<language>/`, where Aperture-TTS discovers
+them. Set `APERTURE_TTS_DIR` in your shell if that repository is elsewhere. The
+repository must already exist, and existing model files are not overwritten.
+These local model files are ignored by Git; export does not publish a release
+or install the voice on other machines. For versioned distribution, follow the
+release process in the `Aperture-TTS-models` repository.
+
+Training checkpoints, configuration and cache live under
 `~/.local/shared/apertrue-trainer/training/<name>/<lang>/`. Console logs are
 written to the ignored `logs/` directory in this repository. The
 `training.ipynb` notebook invokes the same Makefile targets; select a Jupyter

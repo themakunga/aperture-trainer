@@ -14,6 +14,31 @@ spec.loader.exec_module(train)
 
 
 class TrainingTests(unittest.TestCase):
+    @patch.object(train.subprocess, "run")
+    def test_export_matches_aperture_tts_layout_and_preserves_existing_files(self, run_command):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            run = root / "training"
+            saved = run / "lightning_logs/version_0/checkpoints/last.ckpt"
+            saved.parent.mkdir(parents=True)
+            saved.write_bytes(b"checkpoint")
+            (run / "config.json").write_text('{"test": true}', encoding="utf-8")
+            repo = root / "Aperture-TTS"
+            (repo / ".git").mkdir(parents=True)
+
+            def export(command, **kwargs):
+                Path(command[-1]).write_bytes(b"model")
+
+            run_command.side_effect = export
+            model, config = train.export_model(run, "wheatley_es", "python", repo)
+            self.assertEqual(model, repo / "models/wheatley/es/model.onnx")
+            self.assertEqual(model.read_bytes(), b"model")
+            self.assertEqual(config.read_text(), '{"test": true}')
+            with self.assertRaises(FileExistsError):
+                train.export_model(run, "wheatley_es", "python", repo)
+            self.assertEqual(model.read_bytes(), b"model")
+            self.assertEqual(run_command.call_count, 1)
+
     def test_dataset_validation_and_latest_checkpoint(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

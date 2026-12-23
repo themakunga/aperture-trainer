@@ -10,6 +10,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from extract_lines import OUTPUT, settings
@@ -52,6 +53,48 @@ def tmux(*args, check=True):
     return subprocess.run(["tmux", *args], check=check, capture_output=True, text=True)
 
 
+def export_model(run, key, python, repo):
+    last = checkpoint(run)
+    if not last:
+        raise ValueError("No checkpoint to export")
+    config_path = run / "config.json"
+    if not config_path.is_file():
+        raise FileNotFoundError(config_path)
+    if not (repo / ".git").exists():
+        raise ValueError(f"Aperture-TTS repository not found: {repo}")
+    character, language = key.rsplit("_", 1)
+    destination = repo / "models" / character / language
+    model, model_config = destination / "model.onnx", destination / "model.onnx.json"
+    if model.exists() or model_config.exists():
+        raise FileExistsError(f"Export already exists: {model} or {model_config}")
+    with tempfile.TemporaryDirectory(dir=run) as directory:
+        temporary_model = Path(directory) / "model.onnx"
+        subprocess.run(
+            [
+                python,
+                "-m",
+                "piper_tts.train.export_onnx",
+                "--checkpoint",
+                str(last),
+                "--output-file",
+                str(temporary_model),
+            ],
+            check=True,
+        )
+        destination.mkdir(parents=True, exist_ok=True)
+        created = []
+        try:
+            for source, target in ((temporary_model, model), (config_path, model_config)):
+                with source.open("rb") as source_file, target.open("xb") as target_file:
+                    created.append(target)
+                    shutil.copyfileobj(source_file, target_file)
+        except OSError:
+            for path in created:
+                path.unlink()
+            raise
+    return model, model_config
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -84,31 +127,9 @@ def main():
     running = tmux("has-session", "-t", f"={session}", check=False).returncode == 0
 
     if args.action == "train-export":
-        last = checkpoint(run)
-        if not last:
-            raise ValueError("No checkpoint to export")
-        model = run / f"{key}.onnx"
-        model_config = run / f"{key}.onnx.json"
-        if model.exists() or model_config.exists():
-            raise FileExistsError(f"Export already exists: {model} or {model_config}")
-        config_path = run / "config.json"
-        if not config_path.is_file():
-            raise FileNotFoundError(config_path)
         python = os.environ.get("TRAIN_PYTHON", sys.executable)
-        subprocess.run(
-            [
-                python,
-                "-m",
-                "piper_tts.train.export_onnx",
-                "--checkpoint",
-                str(last),
-                "--output-file",
-                str(model),
-            ],
-            check=True,
-        )
-        with config_path.open("rb") as source, model_config.open("xb") as target:
-            shutil.copyfileobj(source, target)
+        repo = Path(os.environ.get("APERTURE_TTS_DIR", ROOT.parent / "Aperture-TTS")).expanduser()
+        model, model_config = export_model(run, key, python, repo)
         print(f"Exported {model} and {model_config}")
         return
 
