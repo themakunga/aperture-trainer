@@ -14,6 +14,56 @@
   using MLX and a compatible TTS trainer still needs to be selected, installed
   and validated; these are not current project dependencies.
 
+### Install on macOS
+
+With [Homebrew](https://brew.sh/), install Python, GNU Make and Git:
+
+```sh
+brew install python@3.12 make git
+```
+
+Homebrew provides GNU Make as `gmake`. Use `gmake` in the examples below, or
+use macOS's `make` if the Xcode Command Line Tools are installed.
+
+### Install on Linux
+
+On Debian or Ubuntu, install Python, its virtual environment support, GNU Make
+and Git:
+
+```sh
+sudo apt update
+sudo apt install python3 python3-venv python3-pip make git
+```
+
+Python 3.10 or newer is required; use a distribution release that provides it.
+
+### Use Nix flakes on macOS or Linux
+
+With Nix installed and the `nix-command` and `flakes` experimental features
+enabled, enter a temporary shell with Python, GNU Make and Git:
+
+```sh
+nix shell nixpkgs#python312 nixpkgs#gnumake nixpkgs#git
+```
+
+This uses the `nixpkgs` flake from the local registry; this repository does not
+yet provide its own flake or lock these package versions. Run the following
+commands inside the Nix shell when using this option.
+
+### Install development dependencies
+
+From the repository directory, create a virtual environment and install the
+versions in `requirements-dev.txt`:
+
+```sh
+make install
+```
+
+On macOS with Homebrew, run `gmake install PYTHON=python3.12` instead. The
+runtime scripts do not require these development packages. The `install`
+target does not install Ruff, which is listed in the separate development
+dependency group in `pyproject.toml`.
+
 ## Extract voice lines
 
 Run `make extract` to download all enabled sources in
