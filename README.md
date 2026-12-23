@@ -93,13 +93,42 @@ available; on Linux, it must report CUDA available. Linux training requires a
 compatible NVIDIA GPU and CUDA-enabled PyTorch. The script fails if the GPU is
 unavailable. MPS support for Piper has not yet been verified by this project.
 
-After creating a dataset and reviewing its transcripts, start training:
+### Start training
+
+First set `TRAIN_PYTHON` in your shell to the Python executable in your Piper
+training environment. Replace the example path with your actual path. This
+setting applies to training, checkpoint recovery and export.
+
+On Linux, verify that Piper and CUDA are available:
 
 ```sh
-make train wheatley es TRAIN_PYTHON=/path/to/piper-python
+export TRAIN_PYTHON=/path/to/piper-venv/bin/python
+"$TRAIN_PYTHON" -c 'import piper_tts.train, torch; print("CUDA:", torch.cuda.is_available())'
+```
+
+On macOS, verify Piper and the Metal-backed MPS device:
+
+```sh
+export TRAIN_PYTHON=/path/to/piper-venv/bin/python
+"$TRAIN_PYTHON" -c 'import piper_tts.train, torch; print("MPS:", torch.backends.mps.is_available())'
+```
+
+The applicable GPU check must print `True`. The export lasts for the current
+shell session; set it again in a new terminal. Then run these commands from the
+repository root. This example trains Wheatley in Spanish; replace
+`wheatley es` with another enabled character and language.
+
+```sh
+make dataset wheatley es
+# Review the audio and metadata before starting training.
+make train wheatley es
 make train-status wheatley es
 make train-logs wheatley es
 ```
+
+Skip `make dataset` if its `metadata.csv` already exists; extraction does not
+overwrite it. If Piper is installed in the Python environment used by `make`,
+you can start with `make train wheatley es` without `TRAIN_PYTHON`.
 
 `TRAIN_PYTHON` selects the Python containing Piper; it defaults to the Python
 running the script. `train-logs` follows the log until Ctrl-C, which does not
@@ -108,7 +137,7 @@ resume the live process, or stop it with:
 
 ```sh
 make train-pause wheatley es
-make train-resume wheatley es TRAIN_PYTHON=/path/to/piper-python
+make train-resume wheatley es
 make train-stop wheatley es
 ```
 
@@ -123,7 +152,7 @@ that variable is only used when there is no existing run checkpoint.
 Export the latest checkpoint after stopping or completing training:
 
 ```sh
-make train-export wheatley es TRAIN_PYTHON=/path/to/piper-python
+make train-export wheatley es
 ```
 
 The model, configuration, checkpoints and cache live under
