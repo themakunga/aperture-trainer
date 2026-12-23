@@ -1,13 +1,7 @@
----
-id: README
-aliases: []
-tags: []
-created_at: 2026-12-23T00:00:48-0300
-draft: false
-updated_at: 2026-12-23T00:00:48-0300
----
-
 # Aperture Trainer
+
+[![Quality](https://github.com/themakunga/aperture-trainer/actions/workflows/quality.yaml/badge.svg)](https://github.com/themakunga/aperture-trainer/actions/workflows/quality.yaml)
+![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
 
 ## Extract voice lines
 
