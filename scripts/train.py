@@ -5,18 +5,24 @@ import argparse
 import csv
 import os
 import platform
+import re
 import shlex
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
+from datetime import timedelta
 from pathlib import Path
 
 from extract_lines import OUTPUT, settings
 
 ROOT = Path(__file__).resolve().parent.parent
 WORK = Path.home() / ".local/shared/apertrue-trainer/training"
+SAMPLE_RATE = 22050
+DEFAULT_MAX_EPOCHS = 100
+EPOCH_PROGRESS = re.compile(r"^Epoch (\d+):.*?\[(\d+(?::\d+){1,2})<(\d+(?::\d+){1,2})(?=[,\]])")
+TERMINAL_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
 
 def checkpoint(directory):
@@ -37,6 +43,11 @@ def validate_dataset(dataset):
             raise ValueError(f"Invalid audio path: {row[0]}")
 
 
+def configured_epoch_limit(config):
+    limit = re.search(r"^  max_epochs: (-?\d+)$", config, re.M)
+    return int(limit[1]) if limit else None
+
+
 def accelerator(system, python):
     if system == "Darwin":
         device, expression = "mps", "torch.backends.mps.is_available()"
@@ -51,6 +62,62 @@ def accelerator(system, python):
 
 def tmux(*args, check=True):
     return subprocess.run(["tmux", *args], check=check, capture_output=True, text=True)
+
+
+def duration_seconds(duration):
+    return sum(int(part) * 60**index for index, part in enumerate(reversed(duration.split(":"))))
+
+
+def log_progress(line, max_epochs):
+    line = TERMINAL_ESCAPE.sub("", line).rstrip("\r\n")
+    progress = EPOCH_PROGRESS.match(line)
+    if not progress:
+        return line
+    epoch = int(progress[1])
+    elapsed, remaining = progress.group(2, 3)
+    eta = f" | Epoch ETA: {remaining}"
+    if max_epochs is not None and max_epochs > epoch:
+        remaining_seconds = duration_seconds(remaining)
+        epoch_seconds = duration_seconds(elapsed) + remaining_seconds
+        total_seconds = remaining_seconds + (max_epochs - epoch - 1) * epoch_seconds
+        eta += f" | Training ETA: {timedelta(seconds=total_seconds)}"
+    elif max_epochs == -1:
+        eta += " | Training: open-ended"
+    return f"{line}{eta}"
+
+
+def follow_training_log(log, run):
+    with subprocess.Popen(
+        ["tail", "-n", "100", "-f", str(log)],
+        stdout=subprocess.PIPE,
+        encoding="utf-8",
+        errors="replace",
+    ) as tail:
+        assert tail.stdout is not None
+        tail.stdout.reconfigure(newline="")
+        epoch = None
+        max_epochs = None
+        previous = None
+        try:
+            for line in tail.stdout:
+                progress = EPOCH_PROGRESS.match(line)
+                if progress and progress[1] != epoch:
+                    epoch = progress[1]
+                    configs = run.glob("lightning_logs/version_*/config.yaml")
+                    config = max(configs, key=lambda path: path.stat().st_mtime_ns, default=None)
+                    text = config.read_text(encoding="utf-8") if config else ""
+                    max_epochs = configured_epoch_limit(text)
+                record = log_progress(line, max_epochs)
+                if record and record != previous:
+                    print(record, flush=True)
+                    previous = record
+            if status := tail.wait():
+                raise SystemExit(status)
+        except (KeyboardInterrupt, BrokenPipeError):
+            return
+        finally:
+            if tail.poll() is None:
+                tail.terminate()
 
 
 def export_model(run, key, python, repo):
@@ -69,6 +136,8 @@ def export_model(run, key, python, repo):
         raise FileExistsError(f"Export already exists: {model} or {model_config}")
     with tempfile.TemporaryDirectory(dir=run) as directory:
         temporary_model = Path(directory) / "model.onnx"
+        environment = dict(os.environ)
+        environment.setdefault("NUMBA_CACHE_DIR", str(run / "numba-cache"))
         subprocess.run(
             [
                 python,
@@ -80,6 +149,7 @@ def export_model(run, key, python, repo):
                 str(temporary_model),
             ],
             check=True,
+            env=environment,
         )
         destination.mkdir(parents=True, exist_ok=True)
         created = []
@@ -93,6 +163,19 @@ def export_model(run, key, python, repo):
                 path.unlink()
             raise
     return model, model_config
+
+
+def export_repository():
+    if path := os.environ.get("APERTURE_TTS_DIR"):
+        return Path(path).expanduser()
+    sibling = ROOT.parent / "Aperture-TTS"
+    nested = ROOT.parent / "aperture" / "aperture-tts"
+    for repo in (sibling, nested):
+        if (repo / ".git").exists():
+            return repo
+    raise FileNotFoundError(
+        f"Aperture-TTS checkout not found at {sibling} or {nested}; set APERTURE_TTS_DIR"
+    )
 
 
 def main():
@@ -124,48 +207,57 @@ def main():
     dataset = OUTPUT / name / lang
     run = WORK / name / lang
     log = ROOT / "logs" / f"{key}.log"
-    running = tmux("has-session", "-t", f"={session}", check=False).returncode == 0
-
     if args.action == "train-export":
         python = os.environ.get("TRAIN_PYTHON", sys.executable)
-        repo = Path(os.environ.get("APERTURE_TTS_DIR", ROOT.parent / "Aperture-TTS")).expanduser()
-        model, model_config = export_model(run, key, python, repo)
+        model, model_config = export_model(run, key, python, export_repository())
         print(f"Exported {model} and {model_config}")
         return
 
     if args.action == "train-logs":
-        os.execvp("tail", ["tail", "-n", "100", "-f", str(log)])
+        follow_training_log(log, run)
+        return
+    running = tmux("has-session", "-t", f"={session}", check=False).returncode == 0
     if args.action == "train-status":
         print(
             f"Session: {'present' if running else 'not running'}; log: {log}; checkpoint: {checkpoint(run) or 'none'}"
         )
         return
-    if args.action in ("train-pause", "train-stop"):
-        if not running:
-            raise ValueError("No training session is running")
-        if args.action == "train-stop":
-            pid = int(tmux("display-message", "-p", "-t", f"={session}", "#{pane_pid}").stdout)
-            os.kill(pid, signal.SIGCONT)
-            tmux("send-keys", "-t", f"={session}", "C-c")
-        else:
-            pid = int(tmux("display-message", "-p", "-t", f"={session}", "#{pane_pid}").stdout)
-            os.kill(pid, signal.SIGSTOP)
-        return
     if running:
-        if args.action != "train-resume":
+        if args.action not in ("train-pause", "train-resume", "train-stop"):
             raise ValueError("Training session already exists; use train-resume if paused")
-        pid = int(tmux("display-message", "-p", "-t", f"={session}", "#{pane_pid}").stdout)
-        os.kill(pid, signal.SIGCONT)
+        pane = f"={session}:"
+        pid = tmux("display-message", "-p", "-t", pane, "#{pane_pid}").stdout.strip()
+        if not pid.isdecimal() or int(pid) <= 1:
+            raise ValueError(f"No training pane found in {session}")
+        os.kill(int(pid), signal.SIGSTOP if args.action == "train-pause" else signal.SIGCONT)
+        if args.action == "train-stop":
+            tmux("send-keys", "-t", pane, "C-c")
         return
+    if args.action in ("train-pause", "train-stop"):
+        raise ValueError("No training session is running")
     validate_dataset(dataset)
     last = checkpoint(run)
     if args.action == "train-resume" and not last:
         raise ValueError("No saved checkpoint to resume")
+    trim_silence = os.environ.get("PIPER_TRIM_SILENCE")
+    if trim_silence not in (None, "true", "false"):
+        raise ValueError("PIPER_TRIM_SILENCE must be true or false")
     python = os.environ.get("TRAIN_PYTHON", sys.executable)
+    base_path = None
+    if not last and (base := os.environ.get("PIPER_BASE_CHECKPOINT")):
+        base_path = Path(base).expanduser().resolve(strict=True)
+        if not base_path.is_file():
+            raise ValueError(f"Invalid base checkpoint: {base_path}")
+    max_epochs = int(os.environ.get("PIPER_MAX_EPOCHS", str(DEFAULT_MAX_EPOCHS)))
+    if max_epochs != -1 and max_epochs < 1:
+        raise ValueError("PIPER_MAX_EPOCHS must be a positive integer or -1")
     device = accelerator(platform.system(), python)
     run.mkdir(parents=True, exist_ok=True)
     log.parent.mkdir(parents=True, exist_ok=True)
+    numba_cache = os.environ.get("NUMBA_CACHE_DIR", str(run / "numba-cache"))
     command = [
+        "env",
+        f"NUMBA_CACHE_DIR={numba_cache}",
         python,
         "-u",
         "-m",
@@ -175,6 +267,8 @@ def main():
         device,
         "--trainer.devices",
         "1",
+        "--trainer.max_epochs",
+        str(max_epochs),
         "--trainer.default_root_dir",
         str(run),
         "--data.voice_name",
@@ -192,18 +286,22 @@ def main():
         "--data.batch_size",
         "8",
         "--model.sample_rate",
-        "22050",
+        str(SAMPLE_RATE),
     ]
+    if trim_silence is not None:
+        command += ["--data.trim_silence", trim_silence]
     if last:
         command += ["--ckpt_path", str(last)]
-    elif base := os.environ.get("PIPER_BASE_CHECKPOINT"):
-        base_path = Path(base).expanduser().resolve(strict=True)
-        if not base_path.is_file():
-            raise ValueError(f"Invalid base checkpoint: {base_path}")
+    elif base_path:
         command += ["--model.warmstart_ckpt", str(base_path)]
-    shell_command = f"exec {shlex.join(command)} >> {shlex.quote(str(log))} 2>&1"
+    limit = str(max_epochs) if max_epochs != -1 else "open-ended"
+    log_path = shlex.quote(str(log))
+    plan = shlex.quote(f"Training epoch limit: {limit}")
+    shell_command = (
+        f"printf '\\n%s\\n' {plan} >> {log_path} && exec {shlex.join(command)} >> {log_path} 2>&1"
+    )
     tmux("new-session", "-d", "-s", session, shell_command)
-    print(f"Started {session}; log: {log}; checkpoint: {last or 'none'}")
+    print(f"Started {session}; epoch limit: {limit}; log: {log}; checkpoint: {last or 'none'}")
 
 
 if __name__ == "__main__":

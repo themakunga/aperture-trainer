@@ -110,7 +110,7 @@ On macOS, verify Piper and the Metal-backed MPS device:
 
 ```sh
 export TRAIN_PYTHON=/path/to/piper-venv/bin/python
-"$TRAIN_PYTHON" -c 'import piper_tts.train, torch; print("MPS:", torch.backends.mps.is_available())'
+make train-check-mps
 ```
 
 The applicable GPU check must print `True`. The export lasts for the current
@@ -131,7 +131,9 @@ overwrite it. If Piper is installed in the Python environment used by `make`,
 you can start with `make train wheatley es` without `TRAIN_PYTHON`.
 
 `TRAIN_PYTHON` selects the Python containing Piper; it defaults to the Python
-running the script. `train-logs` follows the log until Ctrl-C, which does not
+running the script. If Piper fails on `SileroVoiceActivityDetector.process_array`,
+run `PIPER_TRIM_SILENCE=false make train wheatley en` to keep the original silence
+in the audio. `train-logs` follows the log until Ctrl-C, which does not
 stop training. The command runs Piper in a detached `tmux` session. Pause and
 resume the live process, or stop it with:
 
@@ -140,6 +142,13 @@ make train-pause wheatley es
 make train-resume wheatley es
 make train-stop wheatley es
 ```
+
+Training defaults to 100 total epochs, including epochs already completed when
+resuming a checkpoint. The launcher logs the limit. Set `PIPER_MAX_EPOCHS` to
+override the total or `-1` to train without a limit.
+
+`train-logs` estimates both epoch and training time from the current batch rate.
+Validation and checkpoint writes can add time.
 
 Pausing retains the process and its memory; it does not survive a reboot.
 Piper writes checkpoints at epoch boundaries. After stopping or restarting the
@@ -155,10 +164,11 @@ Export the latest checkpoint after stopping or completing training:
 make train-export wheatley es
 ```
 
-The export writes `model.onnx` and `model.onnx.json` to
-`../Aperture-TTS/models/<character>/<language>/`, where Aperture-TTS discovers
-them. Set `APERTURE_TTS_DIR` in your shell if that repository is elsewhere. The
-repository must already exist, and existing model files are not overwritten.
+The export writes `model.onnx` and `model.onnx.json` under
+`models/<character>/<language>/` in the Aperture-TTS checkout. It checks
+`../Aperture-TTS` and `../aperture/aperture-tts`. Set `APERTURE_TTS_DIR` if the
+checkout is elsewhere. The repository must already exist, and existing model
+files are not overwritten.
 These local model files are ignored by Git; export does not publish a release
 or install the voice on other machines. For versioned distribution, follow the
 release process in the `Aperture-TTS-models` repository.

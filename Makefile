@@ -5,10 +5,11 @@ PRE_COMMIT := $(VENV)/bin/pre-commit
 VENV_PYTHON := $(VENV)/bin/python
 PYTHON_PATHS ?= .
 DATASET_NAMES := $(sort $(foreach file,$(filter-out instructions/base.yaml,$(wildcard instructions/*_*.yaml)),$(firstword $(subst _, ,$(notdir $(file))))))
+TRAIN_TARGETS := train train-pause train-resume train-stop train-status train-logs train-export
 
-ifneq ($(filter $(firstword $(MAKECMDGOALS)),dataset train train-pause train-resume train-stop train-status train-logs train-export),)
+ifneq ($(filter $(firstword $(MAKECMDGOALS)),dataset $(TRAIN_TARGETS)),)
 ifneq ($(words $(MAKECMDGOALS)),3)
-$(error Usage: make <dataset|train|train-pause|train-resume|train-stop|train-status|train-logs> <name> <lang>)
+$(error Usage: make <target> <name> <lang>. Targets: dataset $(TRAIN_TARGETS))
 endif
 DATASET_NAME := $(word 2,$(MAKECMDGOALS))
 ifeq ($(filter $(DATASET_NAME),$(DATASET_NAMES)),)
@@ -22,18 +23,25 @@ DATASET_INSTRUCTIONS := instructions/$(DATASET_NAME)_$(DATASET_LANG).yaml
 ifeq ($(wildcard $(DATASET_INSTRUCTIONS)),)
 $(error No instructions found: $(DATASET_INSTRUCTIONS))
 endif
-.PHONY: dataset train train-pause train-resume train-stop train-status train-logs train-export $(DATASET_NAME) $(DATASET_LANG)
+.PHONY: dataset $(TRAIN_TARGETS) $(DATASET_NAME) $(DATASET_LANG)
 dataset:
 	$(PYTHON) scripts/extract_lines.py $(DATASET_INSTRUCTIONS)
-train train-pause train-resume train-stop train-status train-logs train-export:
+$(TRAIN_TARGETS):
 	$(PYTHON) scripts/train.py $@ $(DATASET_INSTRUCTIONS)
 $(DATASET_NAME) $(DATASET_LANG):
 	@:
 endif
 
-.PHONY: all install setup lint format check test coverage typecheck clean update-hooks extract
+.PHONY: all install setup lint format check test coverage typecheck clean update-hooks extract train-check-mps
 
 all: check
+
+train-check-mps: TRAIN_PYTHON ?= $(PYTHON)
+train-check-mps:
+	@"$(TRAIN_PYTHON)" -c 'from importlib.util import find_spec; import sys; \
+	    (find_spec("piper_tts") and find_spec("piper_tts.train")) or \
+	    sys.exit(f"Piper training is missing from {sys.executable}. Set TRAIN_PYTHON to the Python executable in your Piper training environment."); \
+	    import piper_tts.train, torch; print("MPS:", torch.backends.mps.is_available())'
 
 install:
 	UV_PROJECT_ENVIRONMENT="$(VENV)" $(UV) sync --python "$(PYTHON)"

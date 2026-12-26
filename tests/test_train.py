@@ -14,6 +14,66 @@ spec.loader.exec_module(train)
 
 
 class TrainingTests(unittest.TestCase):
+    def test_training_log_eta_uses_remaining_epochs_without_terminal_redraws(self):
+        line = "Epoch 2: 50%|#####     | 46/92 [01:00<01:00, 0.77it/s]\r"
+        self.assertEqual(
+            train.log_progress(line, 10),
+            line[:-1] + " | Epoch ETA: 01:00 | Training ETA: 0:15:00",
+        )
+        self.assertIn("Training: open-ended", train.log_progress(line, -1))
+        pending = "Epoch 0: 0%|          | 0/92 [00:00<?, ?it/s]\r"
+        self.assertEqual(train.log_progress(pending, 10), pending.rstrip("\r"))
+        self.assertEqual(train.log_progress("Validation: 50%\x1b[A\r", 10), "Validation: 50%")
+
+    def test_export_discovers_nested_checkout_and_honors_explicit_path(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            nested = root / "aperture/aperture-tts"
+            (nested / ".git").mkdir(parents=True)
+            with (
+                patch.object(train, "ROOT", root / "aperture-trainer"),
+                patch.dict(train.os.environ, {}, clear=True),
+            ):
+                self.assertEqual(train.export_repository(), nested)
+                with patch.dict(train.os.environ, {"APERTURE_TTS_DIR": str(root / "custom")}):
+                    self.assertEqual(train.export_repository(), root / "custom")
+
+    @patch.object(train, "validate_dataset")
+    @patch.object(train, "accelerator", return_value="mps")
+    @patch.object(train, "tmux")
+    def test_resume_defaults_to_100_epochs_and_honors_override(self, tmux, accelerator, validate):
+        tmux.return_value.returncode = 1
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            run = root / "Wheatley/US-en/lightning_logs/version_1"
+            (run / "checkpoints").mkdir(parents=True)
+            (run / "checkpoints/last.ckpt").touch()
+            (run / "config.yaml").write_text("trainer:\n  max_epochs: 20\n", encoding="utf-8")
+            with (
+                patch.object(train, "ROOT", root),
+                patch.object(train, "WORK", root),
+                patch.object(
+                    sys, "argv", ["train.py", "train-resume", "instructions/wheatley_en.yaml"]
+                ),
+                patch.dict(train.os.environ, {}, clear=True),
+            ):
+                train.main()
+                self.assertIn("--trainer.max_epochs 100", tmux.call_args.args[-1])
+                with patch.dict(train.os.environ, {"PIPER_MAX_EPOCHS": "25"}):
+                    train.main()
+                self.assertIn("--trainer.max_epochs 25", tmux.call_args.args[-1])
+
+    @patch.object(train.os, "kill")
+    @patch.object(train, "tmux")
+    def test_stop_targets_the_training_pane(self, tmux, kill):
+        tmux.return_value.returncode = 0
+        tmux.return_value.stdout = "1234\n"
+        with patch.object(sys, "argv", ["train.py", "train-stop", "instructions/wheatley_en.yaml"]):
+            train.main()
+        tmux.assert_any_call("display-message", "-p", "-t", "=aperture-wheatley_en:", "#{pane_pid}")
+        tmux.assert_called_with("send-keys", "-t", "=aperture-wheatley_en:", "C-c")
+        kill.assert_called_once_with(1234, train.signal.SIGCONT)
+
     @patch.object(train.subprocess, "run")
     def test_export_matches_aperture_tts_layout_and_preserves_existing_files(self, run_command):
         with tempfile.TemporaryDirectory() as directory:
