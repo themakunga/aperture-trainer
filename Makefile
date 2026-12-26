@@ -5,7 +5,7 @@ PRE_COMMIT := $(VENV)/bin/pre-commit
 VENV_PYTHON := $(VENV)/bin/python
 PYTHON_PATHS ?= .
 DATASET_NAMES := $(sort $(foreach file,$(filter-out instructions/base.yaml,$(wildcard instructions/*_*.yaml)),$(firstword $(subst _, ,$(notdir $(file))))))
-TRAIN_TARGETS := train train-pause train-resume train-stop train-status train-logs train-export
+TRAIN_TARGETS := train train-pause train-resume train-stop train-status train-logs train-export dataset-audit
 
 ifneq ($(filter $(firstword $(MAKECMDGOALS)),dataset $(TRAIN_TARGETS)),)
 ifneq ($(words $(MAKECMDGOALS)),3)

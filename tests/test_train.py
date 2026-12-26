@@ -2,6 +2,7 @@ import importlib.util
 import sys
 import tempfile
 import unittest
+import wave
 from pathlib import Path
 from unittest.mock import patch
 
@@ -113,6 +114,24 @@ class TrainingTests(unittest.TestCase):
             (root / "metadata.csv").write_text("missing.wav|Hello\n", encoding="utf-8")
             with self.assertRaises(FileNotFoundError):
                 train.validate_dataset(root)
+
+    def test_dataset_audit_reports_mislabeled_audio_without_changing_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with wave.open(str(root / "good.wav"), "wb") as audio:
+                audio.setnchannels(1)
+                audio.setsampwidth(2)
+                audio.setframerate(22050)
+                audio.writeframes(b"\x00\x00" * 100)
+            source = root / "wrong.wav"
+            source.write_bytes(b"ID3mp3data")
+            metadata = root / "metadata.csv"
+            metadata.write_text("good.wav|Hello\nwrong.wav|Test\n", encoding="utf-8")
+            with patch("builtins.print") as output:
+                self.assertEqual(train.audit_dataset(root), 1)
+            self.assertIn("wrong.wav contains .mp3", str(output.call_args_list))
+            self.assertEqual(source.read_bytes(), b"ID3mp3data")
+            self.assertEqual(metadata.read_text(), "good.wav|Hello\nwrong.wav|Test\n")
 
     @patch.object(train.subprocess, "run")
     def test_accelerator_selection_requires_available_gpu(self, run):

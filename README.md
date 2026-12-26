@@ -83,6 +83,20 @@ Audio and `metadata.csv` are saved under
 pipe-separated audio filenames and wiki transcripts. Existing audio is reused;
 an existing metadata file is never overwritten. Review transcripts and audio
 quality before training. The original audio format is preserved.
+New downloads are named according to their detected WAV, Ogg, or MP3 content,
+even when the source URL uses the wrong extension. Existing files are not renamed.
+
+To inspect an existing dataset without changing it, run:
+
+```sh
+make dataset-audit wheatley en
+```
+
+The audit reports unrecognized formats, mismatched extensions, and the combined
+duration of WAV files it can inspect. It exits with an error when it finds an
+issue. A format mismatch alone does not prove that the audio is unusable or that
+it caused poor voice quality. Review audio and transcripts separately; do not
+modify files used by a running training process.
 
 ## Train a Piper voice
 

@@ -12,10 +12,11 @@ import signal
 import subprocess
 import sys
 import tempfile
+import wave
 from datetime import timedelta
 from pathlib import Path
 
-from extract_lines import OUTPUT, settings
+from extract_lines import OUTPUT, audio_extension, settings
 
 ROOT = Path(__file__).resolve().parent.parent
 WORK = Path.home() / ".local/shared/apertrue-trainer/training"
@@ -41,6 +42,39 @@ def validate_dataset(dataset):
         audio = (dataset / row[0]).resolve(strict=True)
         if not audio.is_relative_to(dataset.resolve()) or not audio.is_file():
             raise ValueError(f"Invalid audio path: {row[0]}")
+
+
+def audit_dataset(dataset):
+    validate_dataset(dataset)
+    with (dataset / "metadata.csv").open(encoding="utf-8", newline="") as file:
+        rows = list(csv.reader(file, delimiter="|"))
+    issues = 0
+    seconds = 0.0
+    measured = 0
+    for row in rows:
+        audio = dataset / row[0]
+        try:
+            with audio.open("rb") as source:
+                detected = audio_extension(source.read(12))
+        except ValueError:
+            print(f"Unrecognized audio format: {row[0]}")
+            issues += 1
+            continue
+        if detected != audio.suffix.lower():
+            print(f"Format mismatch: {row[0]} contains {detected} audio")
+            issues += 1
+        if detected == ".wav":
+            try:
+                with wave.open(str(audio), "rb") as source:
+                    seconds += source.getnframes() / source.getframerate()
+                    measured += 1
+            except (wave.Error, EOFError):
+                print(f"Could not inspect WAV duration: {row[0]}")
+                issues += 1
+    print(
+        f"Clips: {len(rows)}; WAV duration: {seconds / 3600:.2f} hours ({measured} measured); issues: {issues}"
+    )
+    return issues
 
 
 def configured_epoch_limit(config):
@@ -190,6 +224,7 @@ def main():
             "train-status",
             "train-logs",
             "train-export",
+            "dataset-audit",
         ],
     )
     parser.add_argument("instructions", type=Path)
@@ -207,6 +242,10 @@ def main():
     dataset = OUTPUT / name / lang
     run = WORK / name / lang
     log = ROOT / "logs" / f"{key}.log"
+    if args.action == "dataset-audit":
+        if audit_dataset(dataset):
+            raise ValueError("Dataset audit found issues; source files were not changed")
+        return
     if args.action == "train-export":
         python = os.environ.get("TRAIN_PYTHON", sys.executable)
         model, model_config = export_model(run, key, python, export_repository())

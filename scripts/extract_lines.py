@@ -7,7 +7,7 @@ import hashlib
 import sys
 from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import unquote, urljoin, urlsplit
+from urllib.parse import urljoin, urlsplit
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -60,6 +60,18 @@ def fetch(url):
         return response.read()
 
 
+def audio_extension(header):
+    if len(header) >= 12 and header[:4] == b"RIFF" and header[8:12] == b"WAVE":
+        return ".wav"
+    if header.startswith(b"OggS"):
+        return ".ogg"
+    if header.startswith(b"ID3") or (
+        len(header) >= 2 and header[0] == 0xFF and header[1] & 0xE0 == 0xE0
+    ):
+        return ".mp3"
+    raise ValueError("Unrecognized audio format")
+
+
 def extract(config, base_url, output):
     name, lang = config["name"], config["lang"]
     for value in (name, lang):
@@ -82,14 +94,20 @@ def extract(config, base_url, output):
         if url in seen:
             continue
         seen.add(url)
-        suffix = Path(unquote(urlsplit(url).path)).suffix.lower()
-        filename = hashlib.sha256(url.encode()).hexdigest()[:16] + suffix
-        target = destination / filename
-        if not target.exists():
+        stem = hashlib.sha256(url.encode()).hexdigest()[:16]
+        candidates = [destination / (stem + ext) for ext in (".wav", ".ogg", ".mp3")]
+        existing = [path for path in candidates if path.exists()]
+        if len(existing) > 1:
+            raise ValueError(f"Multiple existing files for {stem}")
+        if existing:
+            target = existing[0]
+        else:
             data = fetch(url)
+            suffix = audio_extension(data[:12])
+            target = destination / (stem + suffix)
             with target.open("xb") as audio:
                 audio.write(data)
-        rows.append((filename, transcript))
+        rows.append((target.name, transcript))
     with metadata.open("x", encoding="utf-8", newline="") as file:
         writer = csv.writer(file, delimiter="|", lineterminator="\n")
         writer.writerows(rows)
