@@ -6,7 +6,7 @@
 ## Dependencies
 
 - Python 3.10 or newer and GNU Make are required to extract voice lines and
-  prepare training metadata. The scripts use only the Python standard library.
+  prepare training metadata. Extraction also requires `ffmpeg` on `PATH`.
 - Development checks use pre-commit, pytest, pytest-cov, mypy and Ruff, as
   pinned in the development dependency group in `pyproject.toml`.
 - Training requires `tmux`, a Python environment with the training components
@@ -80,11 +80,13 @@ Character names correspond to the prefixes of instruction files; languages are
 
 Audio and `metadata.csv` are saved under
 `~/.local/shared/apertrue-trainer/audio/<name>/<lang>/`. Metadata contains
-pipe-separated audio filenames and wiki transcripts. Existing audio is reused;
-an existing metadata file is never overwritten. Review transcripts and audio
-quality before training. The original audio format is preserved.
-New downloads are named according to their detected WAV, Ogg, or MP3 content,
-even when the source URL uses the wrong extension. Existing files are not renamed.
+pipe-separated audio paths and transcripts. Extraction writes mono, 16-bit
+PCM WAV at 22,050 Hz, including when the source uses the wrong extension.
+Run the same `make dataset <name> <lang>` command to convert an existing dataset
+offline. It preserves source files and transcripts, adds converted clips under
+`wav/`, and updates the CSV only after all clips are ready. Stop any training
+using that dataset before converting it. Review transcripts and audio quality
+before training.
 
 To inspect an existing dataset without changing it, run:
 
@@ -140,14 +142,15 @@ make train-status wheatley es
 make train-logs wheatley es
 ```
 
-Skip `make dataset` if its `metadata.csv` already exists; extraction does not
-overwrite it. If Piper is installed in the Python environment used by `make`,
+Run `make dataset <name> <lang>` to prepare the WAV files before training. Piper's
+preprocessing cache is keyed by the metadata so it rebuilds after conversion.
+If Piper is installed in the Python environment used by `make`,
 you can start with `make train wheatley es` without `TRAIN_PYTHON`.
 
 `TRAIN_PYTHON` selects the Python containing Piper; it defaults to the Python
-running the script. If Piper fails on `SileroVoiceActivityDetector.process_array`,
-run `PIPER_TRIM_SILENCE=false make train wheatley en` to keep the original silence
-in the audio. `train-logs` follows the log until Ctrl-C, which does not
+running the script. The launcher supports Silero versions that expose
+`process_samples` for silence detection. Set `PIPER_TRIM_SILENCE=false` to
+keep the original silence in the audio. `train-logs` follows the log until Ctrl-C, which does not
 stop training. The command runs Piper in a detached `tmux` session. Pause and
 resume the live process, or stop it with:
 
@@ -157,7 +160,11 @@ make train-resume wheatley es
 make train-stop wheatley es
 ```
 
-Training defaults to 100 total epochs, including epochs already completed when
+The launcher estimates total epochs from the mean clip duration, targeting about
+150 vocoder passes with Piper's 8,192-sample training windows. It measures source
+audio before silence trimming and uses `ffprobe` for older compressed datasets.
+The estimate provides a starting budget. Use validation and listening samples
+to decide when to stop. The same total includes epochs already completed when
 resuming a checkpoint. The launcher logs the limit. Set `PIPER_MAX_EPOCHS` to
 override the total or `-1` to train without a limit.
 

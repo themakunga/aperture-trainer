@@ -4,6 +4,7 @@ import tempfile
 import unittest
 import wave
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "scripts"))
@@ -13,8 +14,22 @@ spec = importlib.util.spec_from_file_location(
 train = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(train)
 
+piper_fit = importlib.import_module("piper_fit")
+
 
 class TrainingTests(unittest.TestCase):
+    def test_silero_adapter_supports_both_method_names(self):
+        for api in ("process_array", "process_samples"):
+            detector = type("Detector", (), {api: object()})
+            module = SimpleNamespace(SileroVoiceActivityDetector=detector)
+            with (
+                patch.object(piper_fit, "import_module", return_value=module),
+                patch.object(piper_fit.runpy, "run_module") as run,
+            ):
+                piper_fit.main()
+                self.assertIs(vars(detector)["process_array"], getattr(detector, api))
+                run.assert_called_once_with("piper_tts.train", run_name="__main__", alter_sys=True)
+
     def test_training_log_eta_uses_remaining_epochs_without_terminal_redraws(self):
         line = "Epoch 2: 50%|#####     | 46/92 [01:00<01:00, 0.77it/s]\r"
         self.assertEqual(
@@ -39,10 +54,9 @@ class TrainingTests(unittest.TestCase):
                 with patch.dict(train.os.environ, {"APERTURE_TTS_DIR": str(root / "custom")}):
                     self.assertEqual(train.export_repository(), root / "custom")
 
-    @patch.object(train, "validate_dataset")
     @patch.object(train, "accelerator", return_value="mps")
     @patch.object(train, "tmux")
-    def test_resume_defaults_to_100_epochs_and_honors_override(self, tmux, accelerator, validate):
+    def test_resume_estimates_total_epochs_and_honors_override(self, tmux, accelerator):
         tmux.return_value.returncode = 1
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -50,19 +64,44 @@ class TrainingTests(unittest.TestCase):
             (run / "checkpoints").mkdir(parents=True)
             (run / "checkpoints/last.ckpt").touch()
             (run / "config.yaml").write_text("trainer:\n  max_epochs: 20\n", encoding="utf-8")
+            metadata = root / "Wheatley/US-en/metadata.csv"
+            metadata.write_text("source.wav|Hello\n", encoding="utf-8")
+            source = metadata.parent / "source.wav"
+            with wave.open(str(source), "wb") as audio:
+                audio.setnchannels(1)
+                audio.setsampwidth(2)
+                audio.setframerate(44100)
+                audio.writeframes(b"\0\0" * 16384)
             with (
                 patch.object(train, "ROOT", root),
                 patch.object(train, "WORK", root),
+                patch.object(train, "OUTPUT", root),
                 patch.object(
                     sys, "argv", ["train.py", "train-resume", "instructions/wheatley_en.yaml"]
                 ),
                 patch.dict(train.os.environ, {}, clear=True),
             ):
                 train.main()
-                self.assertIn("--trainer.max_epochs 100", tmux.call_args.args[-1])
+                launch = tmux.call_args.args[-1]
+                self.assertIn("--trainer.max_epochs 150", launch)
+                self.assertIn("automatic", launch)
+                self.assertIn("--model.segment_size 8192", launch)
+                self.assertIn("scripts/piper_fit.py fit", launch)
+                self.assertIn("--data.trim_silence true", launch)
+                self.assertIn("--ckpt_path", launch)
+                cache = launch.split("--data.cache_dir ", 1)[1].split()[0]
+                with patch.dict(train.os.environ, {"PIPER_TRIM_SILENCE": "false"}):
+                    train.main()
+                    no_trim = tmux.call_args.args[-1]
+                    self.assertIn("--data.trim_silence false", no_trim)
+                    self.assertNotIn(cache, no_trim)
+                (metadata.parent / "wav").mkdir()
+                source.rename(metadata.parent / "wav/source.wav")
+                metadata.write_text("wav/source.wav|Hello\n", encoding="utf-8")
                 with patch.dict(train.os.environ, {"PIPER_MAX_EPOCHS": "25"}):
                     train.main()
-                self.assertIn("--trainer.max_epochs 25", tmux.call_args.args[-1])
+                    self.assertIn("--trainer.max_epochs 25", tmux.call_args.args[-1])
+                    self.assertNotIn(cache, tmux.call_args.args[-1])
 
     @patch.object(train.os, "kill")
     @patch.object(train, "tmux")

@@ -3,6 +3,8 @@
 
 import argparse
 import csv
+import hashlib
+import math
 import os
 import platform
 import re
@@ -16,12 +18,12 @@ import wave
 from datetime import timedelta
 from pathlib import Path
 
-from extract_lines import OUTPUT, audio_extension, settings
+from extract_lines import OUTPUT, SAMPLE_RATE, audio_extension, settings
 
 ROOT = Path(__file__).resolve().parent.parent
 WORK = Path.home() / ".local/shared/apertrue-trainer/training"
-SAMPLE_RATE = 22050
-DEFAULT_MAX_EPOCHS = 100
+VOCODER_TARGET_PASSES = 150
+SEGMENT_SIZE = 8192
 EPOCH_PROGRESS = re.compile(r"^Epoch (\d+):.*?\[(\d+(?::\d+){1,2})<(\d+(?::\d+){1,2})(?=[,\]])")
 TERMINAL_ESCAPE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 
@@ -32,16 +34,65 @@ def checkpoint(directory):
 
 
 def validate_dataset(dataset):
+    dataset = dataset.resolve()
     with (dataset / "metadata.csv").open(encoding="utf-8", newline="") as file:
         rows = list(csv.reader(file, delimiter="|"))
     if not rows:
         raise ValueError("Dataset is empty")
+    audio_files = []
     for row in rows:
         if len(row) != 2 or not row[1].strip():
             raise ValueError("Invalid metadata row")
         audio = (dataset / row[0]).resolve(strict=True)
-        if not audio.is_relative_to(dataset.resolve()) or not audio.is_file():
+        if not audio.is_relative_to(dataset) or not audio.is_file():
             raise ValueError(f"Invalid audio path: {row[0]}")
+        audio_files.append(audio)
+    return audio_files
+
+
+def audio_duration(path):
+    try:
+        with wave.open(str(path), "rb") as audio:
+            seconds = audio.getnframes() / audio.getframerate()
+    except (wave.Error, EOFError):
+        try:
+            with path.open("rb") as source:
+                audio_format = audio_extension(source.read(12))[1:]
+            probe = subprocess.run(
+                [
+                    "ffprobe",
+                    "-v",
+                    "error",
+                    "-f",
+                    audio_format,
+                    "-select_streams",
+                    "a:0",
+                    "-show_entries",
+                    "stream=duration",
+                    "-of",
+                    "csv=p=0",
+                    str(path),
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            seconds = float(probe.stdout)
+        except (OSError, ValueError, subprocess.CalledProcessError) as error:
+            raise ValueError(
+                f"Could not measure {path}; run make dataset to prepare WAV files"
+            ) from error
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError(f"Invalid audio duration: {path}")
+    return seconds
+
+
+def estimate_epochs(audio_files):
+    # shortcut: use source durations, measure preprocessed audio if silence trimming changes them materially.
+    mean_samples = (
+        sum(audio_duration(path) for path in audio_files) * SAMPLE_RATE / len(audio_files)
+    )
+    return math.ceil(VOCODER_TARGET_PASSES * mean_samples / SEGMENT_SIZE)
 
 
 def audit_dataset(dataset):
@@ -274,12 +325,12 @@ def main():
         return
     if args.action in ("train-pause", "train-stop"):
         raise ValueError("No training session is running")
-    validate_dataset(dataset)
+    audio_files = validate_dataset(dataset)
     last = checkpoint(run)
     if args.action == "train-resume" and not last:
         raise ValueError("No saved checkpoint to resume")
-    trim_silence = os.environ.get("PIPER_TRIM_SILENCE")
-    if trim_silence not in (None, "true", "false"):
+    trim_silence = os.environ.get("PIPER_TRIM_SILENCE", "true")
+    if trim_silence not in ("true", "false"):
         raise ValueError("PIPER_TRIM_SILENCE must be true or false")
     python = os.environ.get("TRAIN_PYTHON", sys.executable)
     base_path = None
@@ -287,20 +338,22 @@ def main():
         base_path = Path(base).expanduser().resolve(strict=True)
         if not base_path.is_file():
             raise ValueError(f"Invalid base checkpoint: {base_path}")
-    max_epochs = int(os.environ.get("PIPER_MAX_EPOCHS", str(DEFAULT_MAX_EPOCHS)))
+    override = os.environ.get("PIPER_MAX_EPOCHS")
+    max_epochs = int(override) if override is not None else estimate_epochs(audio_files)
     if max_epochs != -1 and max_epochs < 1:
         raise ValueError("PIPER_MAX_EPOCHS must be a positive integer or -1")
     device = accelerator(platform.system(), python)
     run.mkdir(parents=True, exist_ok=True)
     log.parent.mkdir(parents=True, exist_ok=True)
     numba_cache = os.environ.get("NUMBA_CACHE_DIR", str(run / "numba-cache"))
+    # Piper keys audio by row and text, so paths and trimming must scope the cache.
+    dataset_id = hashlib.sha256((dataset / "metadata.csv").read_bytes()).hexdigest()[:16]
     command = [
         "env",
         f"NUMBA_CACHE_DIR={numba_cache}",
         python,
         "-u",
-        "-m",
-        "piper_tts.train",
+        str(ROOT / "scripts" / "piper_fit.py"),
         "fit",
         "--trainer.accelerator",
         device,
@@ -319,21 +372,25 @@ def main():
         "--data.espeak_voice",
         {"en": "en-us", "es": "es"}[lang[-2:].lower()],
         "--data.cache_dir",
-        str(run / "cache"),
+        str(run / f"cache-{dataset_id}-trim-{trim_silence}"),
+        "--data.trim_silence",
+        trim_silence,
         "--data.config_path",
         str(run / "config.json"),
         "--data.batch_size",
         "8",
         "--model.sample_rate",
         str(SAMPLE_RATE),
+        "--model.segment_size",
+        str(SEGMENT_SIZE),
     ]
-    if trim_silence is not None:
-        command += ["--data.trim_silence", trim_silence]
     if last:
         command += ["--ckpt_path", str(last)]
     elif base_path:
         command += ["--model.warmstart_ckpt", str(base_path)]
     limit = str(max_epochs) if max_epochs != -1 else "open-ended"
+    if override is None:
+        limit += f" (automatic, ~{VOCODER_TARGET_PASSES} vocoder passes)"
     log_path = shlex.quote(str(log))
     plan = shlex.quote(f"Training epoch limit: {limit}")
     shell_command = (
