@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Run Piper training in a detached tmux session."""
+"""Run Piper training in tmux or in a notebook."""
 
 import argparse
 import csv
+import fcntl
 import hashlib
 import math
 import os
@@ -18,6 +19,7 @@ import wave
 from datetime import timedelta
 from pathlib import Path
 
+from checkpoint_rotation import PENDING_CHECKPOINT
 from extract_lines import OUTPUT, SAMPLE_RATE, audio_extension, settings
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -33,8 +35,9 @@ def checkpoint(directory):
     return max(files, key=lambda path: path.stat().st_mtime_ns) if files else None
 
 
-def validate_dataset(dataset):
+def validate_dataset(dataset, audio_dir=None):
     dataset = dataset.resolve()
+    audio_dir = audio_dir or dataset
     with (dataset / "metadata.csv").open(encoding="utf-8", newline="") as file:
         rows = list(csv.reader(file, delimiter="|"))
     if not rows:
@@ -43,8 +46,8 @@ def validate_dataset(dataset):
     for row in rows:
         if len(row) != 2 or not row[1].strip():
             raise ValueError("Invalid metadata row")
-        audio = (dataset / row[0]).resolve(strict=True)
-        if not audio.is_relative_to(dataset) or not audio.is_file():
+        audio = (audio_dir / row[0]).resolve(strict=True)
+        if not audio.is_relative_to(audio_dir) or not audio.is_file():
             raise ValueError(f"Invalid audio path: {row[0]}")
         audio_files.append(audio)
     return audio_files
@@ -279,9 +282,25 @@ def main():
         ],
     )
     parser.add_argument("instructions", type=Path)
+    parser.add_argument(
+        "--foreground", action="store_true", help="Train with two rolling checkpoints"
+    )
+    parser.add_argument("--dataset", type=Path, help="Notebook dataset directory")
+    parser.add_argument(
+        "--audio-dir", type=Path, help="Notebook audio root if separate from the CSV"
+    )
+    parser.add_argument(
+        "--run-dir", type=Path, help="Notebook checkpoint and configuration directory"
+    )
+    parser.add_argument("--cache-dir", type=Path, help="Notebook preprocessing cache directory")
     args = parser.parse_args()
+    if args.foreground:
+        if args.action != "train" or not args.run_dir:
+            parser.error("--foreground requires train and --run-dir")
+    elif args.dataset or args.audio_dir or args.run_dir or args.cache_dir:
+        parser.error("Notebook path options require --foreground")
     config = settings(args.instructions)
-    if config.get("enable") != "true":
+    if config.get("enable") != "true" and not (args.foreground and args.dataset):
         raise ValueError("Instruction file is empty or disabled")
     name, lang = config["name"], config["lang"]
     if any(value in ("", ".", "..") or "/" in value or "\\" in value for value in (name, lang)):
@@ -293,6 +312,40 @@ def main():
     dataset = OUTPUT / name / lang
     run = WORK / name / lang
     log = ROOT / "logs" / f"{key}.log"
+    if args.foreground:
+        output = args.run_dir.expanduser().resolve()
+        if output == run.resolve() or (output / "lightning_logs").exists():
+            raise ValueError("Choose a separate run directory for the notebook")
+        output.mkdir(parents=True, exist_ok=True)
+        cache = (args.cache_dir or output).expanduser().resolve()
+        lock_name = hashlib.sha256(os.fsencode(output)).hexdigest()[:16]
+        lock_path = Path(tempfile.gettempdir()) / f"aperture-train-{os.getuid()}-{lock_name}.lock"
+        with lock_path.open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                raise ValueError(f"Training is already using {output}") from error
+            slots = output / "checkpoints"
+            (slots / PENDING_CHECKPOINT).unlink(missing_ok=True)
+            last = next(
+                (
+                    path
+                    for path in (slots / "current.ckpt", slots / "previous.ckpt")
+                    if path.is_file()
+                ),
+                None,
+            )
+            launch_training(
+                key,
+                lang,
+                (args.dataset or dataset).expanduser().resolve(),
+                output,
+                last,
+                audio_dir=args.audio_dir.expanduser().resolve() if args.audio_dir else None,
+                cache=cache,
+                lock_fd=lock.fileno(),
+            )
+        return
     if args.action == "dataset-audit":
         if audit_dataset(dataset):
             raise ValueError("Dataset audit found issues; source files were not changed")
@@ -325,10 +378,16 @@ def main():
         return
     if args.action in ("train-pause", "train-stop"):
         raise ValueError("No training session is running")
-    audio_files = validate_dataset(dataset)
     last = checkpoint(run)
     if args.action == "train-resume" and not last:
         raise ValueError("No saved checkpoint to resume")
+    launch_training(key, lang, dataset, run, last, detached=(session, log))
+
+
+def launch_training(
+    key, lang, dataset, run, last, *, audio_dir=None, cache=None, lock_fd=None, detached=None
+):
+    audio_files = validate_dataset(dataset, audio_dir)
     trim_silence = os.environ.get("PIPER_TRIM_SILENCE", "true")
     if trim_silence not in ("true", "false"):
         raise ValueError("PIPER_TRIM_SILENCE must be true or false")
@@ -344,16 +403,22 @@ def main():
         raise ValueError("PIPER_MAX_EPOCHS must be a positive integer or -1")
     device = accelerator(platform.system(), python)
     run.mkdir(parents=True, exist_ok=True)
-    log.parent.mkdir(parents=True, exist_ok=True)
-    numba_cache = os.environ.get("NUMBA_CACHE_DIR", str(run / "numba-cache"))
+    cache = cache or run
+    cache.mkdir(parents=True, exist_ok=True)
+    numba_cache = os.environ.get("NUMBA_CACHE_DIR", str(cache / "numba-cache"))
     # Piper keys audio by row and text, so paths and trimming must scope the cache.
-    dataset_id = hashlib.sha256((dataset / "metadata.csv").read_bytes()).hexdigest()[:16]
+    cache_key = hashlib.sha256((dataset / "metadata.csv").read_bytes())
+    if not detached:
+        cache_key.update(os.fsencode(audio_dir or dataset))
+    dataset_id = cache_key.hexdigest()[:16]
     command = [
-        "env",
-        f"NUMBA_CACHE_DIR={numba_cache}",
         python,
         "-u",
         str(ROOT / "scripts" / "piper_fit.py"),
+    ]
+    if not detached:
+        command += ["--rolling-checkpoints", str(run / "checkpoints")]
+    command += [
         "fit",
         "--trainer.accelerator",
         device,
@@ -368,11 +433,11 @@ def main():
         "--data.csv_path",
         str(dataset / "metadata.csv"),
         "--data.audio_dir",
-        str(dataset),
+        str(audio_dir or dataset),
         "--data.espeak_voice",
         {"en": "en-us", "es": "es"}[lang[-2:].lower()],
         "--data.cache_dir",
-        str(run / f"cache-{dataset_id}-trim-{trim_silence}"),
+        str(cache / f"cache-{dataset_id}-trim-{trim_silence}"),
         "--data.trim_silence",
         trim_silence,
         "--data.config_path",
@@ -391,6 +456,19 @@ def main():
     limit = str(max_epochs) if max_epochs != -1 else "open-ended"
     if override is None:
         limit += f" (automatic, ~{VOCODER_TARGET_PASSES} vocoder passes)"
+    if not detached:
+        print(f"Training epoch limit: {limit}; checkpoint: {last or 'none'}", flush=True)
+        os.set_inheritable(lock_fd, True)
+        os.execvpe(
+            python,
+            [*command, "--trainer.logger", "false", "--trainer.enable_progress_bar", "false"],
+            {**os.environ, "NUMBA_CACHE_DIR": numba_cache},
+        )
+        return
+
+    session, log = detached
+    log.parent.mkdir(parents=True, exist_ok=True)
+    command = ["env", f"NUMBA_CACHE_DIR={numba_cache}", *command]
     log_path = shlex.quote(str(log))
     plan = shlex.quote(f"Training epoch limit: {limit}")
     shell_command = (

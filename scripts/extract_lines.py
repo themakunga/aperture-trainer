@@ -37,24 +37,37 @@ class VoiceLines(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         if tag == "li":
-            self.stack.append({"text": [], "urls": [], "audio": False})
+            self.stack.append({"text": [], "urls": {}, "anchor": None})
         elif self.stack and tag == "a":
             url = dict(attrs).get("href", "")
             if urlsplit(url).path.lower().endswith((".wav", ".ogg", ".mp3")):
-                self.stack[-1]["audio"] = True
-                if url not in self.stack[-1]["urls"]:
-                    self.stack[-1]["urls"].append(url)
+                item = self.stack[-1]
+                if url not in item["urls"]:
+                    item["anchor"] = item["urls"][url] = []
 
     def handle_data(self, data):
-        if self.stack and not self.stack[-1]["audio"]:
-            self.stack[-1]["text"].append(data)
+        if self.stack:
+            item = self.stack[-1]
+            if item["anchor"] is not None:
+                item["anchor"].append(data)
+            elif not item["urls"]:
+                item["text"].append(data)
 
     def handle_endtag(self, tag):
-        if tag == "li" and self.stack:
+        if not self.stack:
+            return
+        if tag == "a":
+            self.stack[-1]["anchor"] = None
+        elif tag == "li":
             item = self.stack.pop()
-            text = " ".join("".join(item["text"]).split()).strip(' |"“”')
-            if text:
-                self.lines.extend((url, text) for url in item["urls"])
+            text = self.transcript(item["text"])
+            for url, label in item["urls"].items():
+                if transcript := text or self.transcript(label):
+                    self.lines.append((url, transcript))
+
+    @staticmethod
+    def transcript(parts):
+        return " ".join("".join(parts).split()).strip(' |"“”')
 
 
 def fetch(url):

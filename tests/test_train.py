@@ -1,8 +1,13 @@
 import importlib.util
+import io
+import json
+import subprocess
 import sys
+import sysconfig
 import tempfile
 import unittest
 import wave
+from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -15,9 +20,173 @@ train = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(train)
 
 piper_fit = importlib.import_module("piper_fit")
+checkpoint_rotation = importlib.import_module("checkpoint_rotation")
+upload_dataset = importlib.import_module("upload_dataset")
 
 
 class TrainingTests(unittest.TestCase):
+    def test_colab_dependency_cell_builds_missing_alignment_once(self):
+        notebook = json.loads((train.ROOT / "training.ipynb").read_text(encoding="utf-8"))
+        [cell] = [
+            cell
+            for cell in notebook["cells"]
+            if "colab-dependencies" in cell["metadata"].get("tags", [])
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            package = Path(directory) / "piper_tts"
+            alignment = package / "train/vits/monotonic_align"
+            alignment.mkdir(parents=True)
+            name = "core" + sysconfig.get_config_var("EXT_SUFFIX")
+
+            def simulate_run(command, cwd=None, **kwargs):
+                if any("Cython.Build.Cythonize" in argument for argument in command):
+                    (Path(cwd) / name).write_bytes(b"compiled")
+                return subprocess.CompletedProcess(command, 0, stdout="")
+
+            with (
+                patch.dict(sys.modules, {"google.colab": SimpleNamespace()}),
+                patch(
+                    "importlib.util.find_spec",
+                    return_value=SimpleNamespace(origin=package / "__init__.py"),
+                ),
+                patch("urllib.request.urlretrieve") as download,
+                patch.object(subprocess, "run", side_effect=simulate_run),
+            ):
+                source = "".join(cell["source"])
+                scope = {"sys": sys, "subprocess": subprocess, "Path": Path}
+                exec(source, scope)
+                exec(source, scope)
+            self.assertEqual((alignment / "monotonic_align" / name).read_bytes(), b"compiled")
+            download.assert_called_once()
+
+    def test_notebook_defaults_to_drive_in_colab(self):
+        notebook = json.loads((train.ROOT / "training.ipynb").read_text(encoding="utf-8"))
+        parameters = "".join(notebook["cells"][1]["source"])
+        with patch.dict(sys.modules, {"google.colab": SimpleNamespace()}):
+            scope = {}
+            exec(parameters, scope)
+            self.assertTrue(scope["use_colab_drive"])
+
+    def test_notebook_setup_reports_missing_files_and_keeps_defaults(self):
+        notebook = json.loads((train.ROOT / "training.ipynb").read_text(encoding="utf-8"))
+        source = "".join(notebook["cells"][2]["source"])
+        with tempfile.TemporaryDirectory() as directory:
+            dataset = Path(directory)
+            scope = {
+                "repo": train.ROOT,
+                "dataset": dataset,
+                "run_dir": None,
+                "audio_dir": None,
+                "voice": "wheatley_es",
+                "use_colab_drive": False,
+                "max_epochs": None,
+                "Path": Path,
+                "sys": sys,
+                "os": train.os,
+            }
+            with self.assertRaisesRegex(FileNotFoundError, "metadata.csv"):
+                exec(source, scope)
+            (dataset / "metadata.csv").touch()
+            exec(source, scope)
+            self.assertIsNone(scope["run_dir"])
+            self.assertEqual(scope["command"][-2:], ["--dataset", str(dataset)])
+
+    def test_notebook_prints_child_output_before_reporting_failure(self):
+        notebook = json.loads((train.ROOT / "training.ipynb").read_text(encoding="utf-8"))
+        source = "".join(notebook["cells"][-1]["source"])
+        command = [
+            sys.executable,
+            "-c",
+            "import sys; sys.stderr.write('Piper diagnostic\\n'); sys.exit(1)",
+        ]
+        output = io.StringIO()
+        with redirect_stdout(output), self.assertRaisesRegex(RuntimeError, "exited with status 1"):
+            exec(source, {"subprocess": subprocess, "command": command, "environment": None})
+        self.assertIn("Piper diagnostic", output.getvalue())
+
+    def test_drive_notebook_uses_selected_voice_and_bundled_scripts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            bundle = Path(directory)
+            instructions = train.ROOT / "instructions/cave_en.yaml"
+            upload_dataset.stage_notebook(instructions, bundle)
+            notebook = json.loads((bundle / "training.ipynb").read_text(encoding="utf-8"))
+            [parameters] = [
+                cell
+                for cell in notebook["cells"]
+                if "parameters" in cell["metadata"].get("tags", [])
+            ]
+            self.assertIn('voice = "cave_en"\n', parameters["source"])
+            self.assertIn("use_colab_drive = True\n", parameters["source"])
+            self.assertTrue((bundle / "instructions/cave_en.yaml").is_file())
+            self.assertTrue((bundle / "scripts/checkpoint_rotation.py").is_file())
+
+    def test_rolling_checkpoints_keep_two_completed_saves(self):
+        with tempfile.TemporaryDirectory() as directory:
+            current = Path(directory) / "current.ckpt"
+            previous = current.with_name("previous.ckpt")
+            for value in ("one", "two", "three"):
+                checkpoint_rotation.rotate_checkpoint(
+                    current, lambda path, content=value: Path(path).write_text(content)
+                )
+            self.assertEqual(current.read_text(), "three")
+            self.assertEqual(previous.read_text(), "two")
+
+            def interrupted(path):
+                Path(path).write_text("partial")
+                raise OSError("Interrupted")
+
+            with self.assertRaises(OSError):
+                checkpoint_rotation.rotate_checkpoint(current, interrupted)
+            self.assertEqual(current.read_text(), "three")
+            self.assertEqual(previous.read_text(), "two")
+            self.assertCountEqual(current.parent.iterdir(), [current, previous])
+
+    @patch.object(train.os, "execvpe")
+    @patch.object(train, "accelerator", return_value="cuda")
+    @patch.object(train, "tmux")
+    def test_notebook_resumes_the_rolling_checkpoint_without_tmux(self, tmux, accelerator, execute):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory).resolve()
+            dataset, audio, run = output / "dataset", output / "audio", output / "job"
+            dataset.mkdir()
+            audio.mkdir()
+            (dataset / "metadata.csv").write_text("clip.wav|Hello\n", encoding="utf-8")
+            (audio / "clip.wav").touch()
+            slots = run / "checkpoints"
+            slots.mkdir(parents=True)
+            previous = slots / "previous.ckpt"
+            previous.touch()
+            pending = slots / checkpoint_rotation.PENDING_CHECKPOINT
+            pending.touch()
+            args = [
+                "train.py",
+                "train",
+                "instructions/wheatley_en.yaml",
+                "--foreground",
+                "--dataset",
+                str(dataset),
+                "--audio-dir",
+                str(audio),
+                "--run-dir",
+                str(run),
+            ]
+            with (
+                patch.object(sys, "argv", args),
+                patch.dict(train.os.environ, {"PIPER_MAX_EPOCHS": "3"}, clear=True),
+            ):
+                train.main()
+                command = execute.call_args.args[1]
+                self.assertEqual(command[command.index("--ckpt_path") + 1], str(previous))
+                self.assertEqual(command[command.index("--data.audio_dir") + 1], str(audio))
+                self.assertIn("--rolling-checkpoints", command)
+                self.assertFalse(pending.exists())
+                current = slots / "current.ckpt"
+                current.touch()
+                train.main()
+                command = execute.call_args.args[1]
+                self.assertEqual(command[command.index("--ckpt_path") + 1], str(current))
+            tmux.assert_not_called()
+
     def test_silero_adapter_supports_both_method_names(self):
         for api in ("process_array", "process_samples"):
             detector = type("Detector", (), {api: object()})

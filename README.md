@@ -107,7 +107,7 @@ alignment extension, using the linked upstream instructions. Its Python must
 support `python -m piper_tts.train fit`. On macOS, PyTorch must report MPS
 available; on Linux, it must report CUDA available. Linux training requires a
 compatible NVIDIA GPU and CUDA-enabled PyTorch. The script fails if the GPU is
-unavailable. MPS support for Piper has not yet been verified by this project.
+unavailable.
 
 ### Start training
 
@@ -196,6 +196,34 @@ release process in the `Aperture-TTS-models` repository.
 
 Training checkpoints, configuration and cache live under
 `~/.local/shared/apertrue-trainer/training/<name>/<lang>/`. Console logs are
-written to the ignored `logs/` directory in this repository. The
-`training.ipynb` notebook invokes the same Makefile targets; select a Jupyter
-kernel whose Python contains the Piper training dependencies.
+written to the ignored `logs/` directory in this repository.
+
+### Train from Jupyter or Colab
+
+Open `training.ipynb` with a kernel that has Piper's training dependencies and
+select a dataset containing `metadata.csv`. Use the notebook's configuration
+cell to set the repository location, voice, dataset, and run directory.
+The notebook trainer was tested with Piper 1.9.2.
+On Colab, select a GPU runtime and run the dependency cell once per runtime.
+It installs Piper's training dependencies and compiles the alignment extension
+for the kernel's Python. Use the Google Drive option for the run directory so
+checkpoints survive runtime replacement. The Colab preprocessing cache uses
+local runtime storage.
+
+To upload a prepared dataset and its Colab notebook to Google Drive, run
+`make dataset-drive wheatley es`. This uses the configured rclone remote
+`gdrive:` or `gd:`. Set `DRIVE_REMOTE` if your remote uses another name.
+Open `Aperture Trainer/notebooks/wheatley_es/training.ipynb` from Drive in Colab.
+The upload includes the trainer scripts and presets the selected voice and
+Drive paths. Colab reads `Aperture Trainer/datasets/wheatley_es` and writes
+checkpoints under `Aperture Trainer/runs/wheatley_es`. The Mac can train
+independently with its own dataset and checkpoints. The uploader reuses
+matching files and rejects changes to an existing Drive dataset.
+
+The training cell uses the same epoch estimate as the CLI and keeps
+`checkpoints/current.ckpt` and `checkpoints/previous.ckpt` in a fixed directory.
+Each completed epoch saves a new full checkpoint before rotating the previous
+one, so a save temporarily needs space for a third checkpoint. Rerun the cell
+with the same dataset and run directory to resume, including optimizer state.
+Use a separate run directory for each dataset, and run only one notebook
+against each directory at a time.

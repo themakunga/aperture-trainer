@@ -121,3 +121,19 @@ class ExtractTests(TestCase):
         self.assertCountEqual(parser.lines, [("a.wav", "Parent"), ("b.wav", "Child")])
         with self.assertRaises(ValueError):
             extract_lines.extract({"name": "..", "lang": "en"}, "https://example.org", Path("."))
+
+    def test_transcript_inside_audio_anchor(self):
+        parser = extract_lines.VoiceLines()
+        parser.feed(
+            '<ul><li><a href="line_es.wav">“<i>Hello</i> there?”</a>'
+            '<ul><li><a href="another_es.wav">“Another line.”</a></li></ul>'
+            '</li><li>“Use the text before the link.” <a href="third.wav">Play</a></li></ul>'
+        )
+        self.assertCountEqual(
+            parser.lines,
+            [
+                ("line_es.wav", "Hello there?"),
+                ("another_es.wav", "Another line."),
+                ("third.wav", "Use the text before the link."),
+            ],
+        )
